@@ -37,7 +37,7 @@ Major features
 
 * tested with Python 3.8 and later
 
-* ships with Lua 5.1, 5.2, 5.3 and 5.4
+* ships with Lua 5.1, 5.2, 5.3, 5.4 and 5.5
   as well as LuaJIT 2.0 and 2.1 on systems that support it.
 
 * easy to hack on and extend as it is written in Cython, not C
@@ -108,14 +108,6 @@ Examples
 
 ..
       >>> import lupa.lua54 as lupa
-
-      ## doctest helpers:
-      >>> try: _ = sorted
-      ... except NameError:
-      ...     def sorted(seq):
-      ...         l = list(seq)
-      ...         l.sort()
-      ...         return l
 
 .. code:: python
 
@@ -226,7 +218,7 @@ Python does, so the Lua operations ``obj[x]`` and ``obj.x`` both map
 to indexing.  To decide which Python protocol to use for Lua wrapped
 objects, Lupa employs a simple heuristic.
 
-Pratically all Python objects allow attribute access, so if the object
+Practically all Python objects allow attribute access, so if the object
 also has a ``__getitem__`` method, it is preferred when turning it
 into an indexable Lua object.  Otherwise, it becomes a simple object
 that uses attribute access for indexing from inside Lua.
@@ -881,13 +873,21 @@ shared memory setup.
 Restricting Lua access to Python objects
 ----------------------------------------
 
+.. note::
+    Any Lupa deployment that allows untrusted Lua code to be executed
+    should disable the access to Python's builtin functions,
+    as shown below.  This includes functions like ``eval()``, ``exec()``
+    or ``__import__()`` that allow arbitrary code execution,
+    but also seemingly innocent helpers like ``getattr()``
+    which provides unrestricted access to arbitrary Python attributes
+    that is not guarded by the attribute access control described below.
+
 ..
         >>> try: unicode = unicode
         ... except NameError: unicode = str
 
 Lupa provides a simple mechanism to control access to Python objects.
-Each attribute access can be passed through a filter function as
-follows:
+Each attribute access can be passed through a filter function as follows:
 
 .. code:: python
 
@@ -898,16 +898,16 @@ follows:
         ...     raise AttributeError('access denied')
 
         >>> lua = lupa.LuaRuntime(
-        ...           register_eval=False,
-        ...           attribute_filter=filter_attribute_access)
+        ...     register_eval=False,      # disallow python.eval('...')
+        ...     register_builtins=False,  # disallow python.builtins.*
+        ...     attribute_filter=filter_attribute_access)
         >>> func = lua.eval('function(x) return x.__class__ end')
         >>> func(lua)
         Traceback (most recent call last):
          ...
         AttributeError: access denied
 
-The ``is_setting`` flag indicates whether the attribute is being read
-or set.
+The ``is_setting`` flag indicates whether the attribute is being read or set.
 
 Note that the attributes of Python functions provide access to the
 current ``globals()`` and therefore to the builtins etc.  If you want
@@ -942,7 +942,10 @@ setter function implementations for a ``LuaRuntime``:
 
         >>> x = X()
 
-        >>> lua = lupa.LuaRuntime(attribute_handlers=(getter, setter))
+        >>> lua = lupa.LuaRuntime(
+        ...     register_eval=False,      # disallow python.eval('...')
+        ...     register_builtins=False,  # disallow python.builtins.*
+        ...     attribute_handlers=(getter, setter))
         >>> func = lua.eval('function(x) return x.yes end')
         >>> func(x)  # getting 'yes'
         123
@@ -1070,5 +1073,5 @@ configure the following options on setup:
    * - ``--no-bundle``
      - Don't use the bundled LuaJIT/Lua, search for an installed version of LuaJIT or Lua,
        e.g. using ``pkg-config``.
-   * - ``--no-lua-jit``
+   * - ``--no-luajit``
      - Don't use or search for LuaJIT, only use or search Lua instead.

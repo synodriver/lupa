@@ -1,33 +1,52 @@
+[project]
+name = "lupa"
+description = "Python wrapper around Lua and LuaJIT"
+authors = [
+    {name="Stefan Behnel", email="stefan_ml@behnel.de"},
+]
+maintainers = [
+    {name="Lupa-dev mailing list", email="lupa-dev@freelists.org"},
+]
+dynamic = ["classifiers", "license", "readme", "version"]
+requires-python = ">= 3.8"
+
+# Work around new-twine + old-packaging validation bug.
+# See https://github.com/pypa/twine/issues/1216
+#license-files = ["LICENSE.txt"]
+
+[project.urls]
+Homepage = "https://github.com/scoder/lupa"
+Issues = "https://github.com/scoder/lupa/issues"
+Changelog = "https://github.com/scoder/lupa/blob/master/CHANGES.rst"
+
 [build-system]
-requires = ["Cython>=3.1.6", "setuptools", "wheel"]
+requires = [
+    "Cython>=3.3.2 ; python_version >= '3.9'",
+    "Cython~=3.2.9 ; python_version < '3.9'",
+    "setuptools",
+]
 
 [tool.cibuildwheel]
 build-verbosity = 2
 environment = {LUPA_USE_BUNDLE = "true"}
-skip = ["pp*-manylinux_aarch64", "pp*-manylinux_i686", "cp38-macosx_universal2"]
-enable = "cpython-prerelease"
+environment-pass = ["LUPA_LIMITED_API"]
+skip = [
+    "pp*-manylinux_aarch64",
+    "pp*-manylinux_i686",
+    # Minimum Python version (for wheels) is 3.9.
+    "cp38*",
+    # FT on i686 crashes for some reason
+    "cp31?t-*_i686",
+    ]
+enable = [
+    "cpython-prerelease",
+    "pypy",
+    ]
 test-skip = ["*-macosx_*"]
 test-command = "python -c \"import lupa\" && python -c \"import lupa.lua54\" "
 
-[tool.cibuildwheel.linux]
-archs = ["x86_64", "aarch64", "i686"]
-repair-wheel-command = "auditwheel repair --strip -w {dest_dir} {wheel}"
-
-[tool.cibuildwheel.linux.environment]
-CFLAGS = "-O3 -g0 -mtune=generic -pipe -fPIC -flto"
-LDFLAGS = "-fPIC -flto"
-LD = "gcc-ld"
-AR = "gcc-ar"
-NM = "gcc-nm"
-RANLIB = "gcc-ranlib"
-LUPA_WITH_LUA_DLOPEN = "true"
-
-[[tool.cibuildwheel.overrides]]
-select = "*aarch64"
-environment = {CFLAGS = "-O3 -g1 -pipe -fPIC -flto -march=armv8-a -mtune=cortex-a72", AR = "gcc-ar", NM = "gcc-nm", RANLIB = "gcc-ranlib", LDFLAGS = "-fPIC -flto", LUPA_USE_BUNDLE = "true", LUPA_WITH_LUA_DLOPEN = "true"}
-
 [tool.cibuildwheel.windows]
-archs = ["AMD64", "x86"]
+archs = ["AMD64", "x86", "ARM64"]
 test-command = "python -c \"import lupa\" && python -c \"import lupa.lua54\" && python -c \"import lupa.luajit21\" "
 
 [tool.cibuildwheel.macos]
@@ -39,3 +58,26 @@ archs = ["x86_64", "arm64", "universal2"]
 
 [tool.cibuildwheel.macos.environment]
 LUPA_WITH_LUA_DLOPEN = "true"
+
+[tool.cibuildwheel.linux]
+archs = ["x86_64", "aarch64", "i686", "armv7l", "ppc64le", "riscv64"]
+repair-wheel-command = "auditwheel repair --strip -w {dest_dir} {wheel}"
+environment = {AR = "gcc-ar", NM = "gcc-nm", RANLIB = "gcc-ranlib", LDFLAGS = "-fPIC -flto", LUPA_USE_BUNDLE = "true", LUPA_WITH_LUA_DLOPEN = "true"}
+
+[[tool.cibuildwheel.overrides]]
+select = "*linux_i686 *linux_x86_64"
+inherit.environment = "append"
+environment.CFLAGS = "-O3 -g0 -mtune=generic -pipe -fPIC -flto"
+
+[[tool.cibuildwheel.overrides]]
+select = "*aarch64"
+inherit.environment = "append"
+environment.CFLAGS = "-O3 -g1 -pipe -fPIC -flto -march=armv8-a -mtune=cortex-a72"
+
+[[tool.cibuildwheel.overrides]]
+select = "*armv7l"
+inherit.environment = "append"
+environment.CFLAGS = "-O3 -g1 -pipe -fPIC -flto"
+
+[tool.setuptools]
+include-package-data = false

@@ -1,6 +1,51 @@
 Lupa change log
 ===============
 
+2.9 (2026-12-17)
+----------------
+
+* GH#294: In Lua 5.5, passing Python objects temporarily into Lua could make the wrong
+  object show up inside of Lua due to a timing issue between marking the object as unused
+  and the following garbage collection run that frees it.  This issue surfaced due to
+  changes in the garbage collector of Lua 5.5.
+
+* GH#293: Python objects that were passed into Lua while the Lua garbage collector was
+  cleaning up unused Python object references could stop being equal to themselves inside
+  of Lua, or get deallocated while Lua still used them.
+
+* The Lua garbage collection callback was not cleaning up the Lua stack explicitly.
+
+* The bundled Lua versions now use Lua 5.4.9 and Lua 5.5.1.
+
+* The bundled LuaJIT versions were updated to the latest git branches.
+
+
+2.8 (2026-04-15)
+----------------
+
+* GH#288: No changes in source or functionality, just removed files from the
+  sdist content that prevented it from building on non-x86_64 platforms.
+
+* Py3.8 wheels were excluded due to lack of usage.  The package still builds
+  and is tested on Py3.8, but no pre-built wheels are provided.
+
+
+2.7 (2026-04-07)
+----------------
+
+* In Lua 5.5, the string hash seed can be configured for each ``LuaRuntime``.
+
+* The bundled LuaJIT versions were updated to the latest git branches.
+
+* Lua 5.5 is included in the binary wheels.
+
+* Lupa can be built as abi3 wheel.
+
+* Some lesser used platforms are served with abi3 wheels.
+
+* Built with Cython 3.2.4.
+
+
 2.6 (2025-10-24)
 ----------------
 
