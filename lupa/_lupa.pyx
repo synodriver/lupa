@@ -260,6 +260,9 @@ cdef class LuaRuntime:
     cdef lua_State *_state
     cdef FastRLock _lock
     cdef dict _pyrefs_in_lua
+    cdef int _exdata_refs[2]
+    cdef int _exdata_handles
+    cdef uintptr_t _next_handle
     cdef tuple _raised_exception
     cdef list _pending_unrefs
     cdef bytes _encoding
@@ -699,78 +702,150 @@ cdef class LuaRuntime:
         return 0  # nothing left to return on the stack
 
     cpdef void setexdata(self, object exdata):
-        assert self._state is not NULL
-        cdef lua_State *L = self._state
-        cdef void *old
-        lock_runtime(self)
-        try:
-            old = lua.lua_getexdata(L)
-            if old != NULL:
-                cpython.ref.Py_DECREF(<object?>old)
-            if exdata is not None:
-                cpython.ref.Py_INCREF(exdata)
-                lua.lua_setexdata(L, <void*> exdata)
-            else:
-                lua.lua_setexdata(L, NULL)
-        finally:
-            unlock_runtime(self)
+        """Set the current Lua thread's context. None clears the slot.
+
+        Function.coroutine() and reset_thread() inherit both slots by value
+        (the Python objects themselves are shared). OpenResty stores opaque
+        handles. A thread created inside Lua must read its inherited context
+        before the last owner releases it.
+        """
+        self._set_exdata(0, exdata)
 
     cpdef object getexdata(self):
-        assert self._state is not NULL
-        cdef lua_State *L = self._state
-        cdef void *ret
-        lock_runtime(self)
-        try:
-            ret = lua.lua_getexdata(L)
-            if ret != NULL:
-                return <object>ret
-            else:
-                return None
-        finally:
-            unlock_runtime(self)
+        """Return the current Lua thread's context, or None."""
+        return self._get_exdata(0)
 
     cpdef void setexdata2(self, object exdata):
-        assert self._state is not NULL
-        cdef lua_State *L = self._state
-        cdef void *old
-        lock_runtime(self)
-        try:
-            old = lua.lua_getexdata2(L)
-            if old != NULL:
-                cpython.ref.Py_DECREF(<object?>old)
-            if exdata is not None:
-                cpython.ref.Py_INCREF(exdata)
-                lua.lua_setexdata2(L, <void *> exdata)
-            else:
-                lua.lua_setexdata2(L, NULL)
-        finally:
-            unlock_runtime(self)
+        """Set the independent second context slot. None clears the slot."""
+        self._set_exdata(1, exdata)
 
     cpdef object getexdata2(self):
-        assert self._state is not NULL
-        cdef lua_State *L = self._state
-        cdef void *ret
+        """Return the current Lua thread's second context, or None."""
+        return self._get_exdata(1)
+
+    cdef void _set_exdata(self, int slot, object value) except *:
+        cdef void *handle = NULL
         lock_runtime(self)
+        L = self._state
+        top = lua.lua_gettop(L)
         try:
-            ret = lua.lua_getexdata2(L)
-            if ret != NULL:
-                return <object>ret
+            check_lua_stack(L, 7)
+            if not self._exdata_refs[slot]:
+                self._exdata_refs[slot] = new_weak_table(L, "k")
+            lua.lua_rawgeti(L, lua.LUA_REGISTRYINDEX, self._exdata_refs[slot])
+            lua.lua_pushthread(L)
+            if value is None:
+                lua.lua_pushnil(L)
             else:
-                return None
+                # Give each assignment a distinct lifetime even when another
+                # slot or a Lua global already holds the same Python object.
+                py_to_lua_custom(self, L, (value,), 0)
+                if lua.LUPA_HAS_EXDATA:
+                    # Native slots are writable by Lua. Never interpret a handle
+                    # as a PyObject*, even when inherited from another thread.
+                    if not self._exdata_handles:
+                        self._exdata_handles = new_weak_table(L, "v")
+                    if self._next_handle == <uintptr_t>-1:
+                        raise OverflowError("Lua context handles exhausted")
+                    self._next_handle += 1
+                    handle = <void*>self._next_handle
+                    lua.lua_rawgeti(L, lua.LUA_REGISTRYINDEX, self._exdata_handles)
+                    lua.lua_pushlightuserdata(L, handle)
+                    lua.lua_pushvalue(L, -3)
+                    lua.lua_rawset(L, -3)
+                    lua.lua_pop(L, 1)
+            lua.lua_rawset(L, -3)
+            lua.setexdata(L, slot, handle)
         finally:
+            lua.lua_settop(L, top)
             unlock_runtime(self)
 
+    cdef void _push_exdata(self, lua_State *L, int slot) noexcept:
+        # The slot's weak-key table is at -2, followed by the target thread.
+        if lua.LUPA_HAS_EXDATA:
+            handle = lua.getexdata(L, slot)
+            if handle == NULL or <uintptr_t>handle > self._next_handle:
+                lua.lua_pushnil(L)
+                return
+            lua.lua_rawgeti(L, lua.LUA_REGISTRYINDEX, self._exdata_handles)
+            lua.lua_pushlightuserdata(L, handle)
+            lua.lua_rawget(L, -2)
+            lua.lua_remove(L, -2)
+        else:
+            lua.lua_pushthread(L)
+            lua.lua_rawget(L, -3)
 
-    cpdef void reset_thread(self, LuaRuntime th):
-        assert self._state is not NULL
-        cdef lua_State *L = self._state
+    cdef object _get_exdata(self, int slot):
         lock_runtime(self)
-        lock_runtime(th)
+        L = self._state
+        top = lua.lua_gettop(L)
         try:
-            lua.lua_resetthread(L, th._state)
+            if not self._exdata_refs[slot]:
+                return None
+            check_lua_stack(L, 5)
+            lua.lua_rawgeti(L, lua.LUA_REGISTRYINDEX, self._exdata_refs[slot])
+            lua.lua_pushthread(L)
+            self._push_exdata(L, slot)
+            value = py_from_lua(self, L, -1)
+            if lua.LUPA_HAS_EXDATA:
+                # Threads created directly by Lua inherit just the handle.
+                # Retain their context on the first read of this slot.
+                lua.lua_rawset(L, -3)
+            return None if value is None else value[0]
         finally:
+            lua.lua_settop(L, top)
             unlock_runtime(self)
-            unlock_runtime(th)
+
+    cdef void _inherit_exdata(self, lua_State *L) except *:
+        # The new/reset thread is on top. Weak keys let Lua release its
+        # references independently of the parent and of Python wrappers.
+        cdef int slot, ref
+        for slot in range(2):
+            ref = self._exdata_refs[slot]
+            if ref:
+                check_lua_stack(L, 4)
+                lua.lua_rawgeti(L, lua.LUA_REGISTRYINDEX, ref)
+                lua.lua_pushvalue(L, -2)
+                self._push_exdata(L, slot)
+                lua.lua_rawset(L, -3)
+                lua.lua_pop(L, 1)
+
+    def reset_thread(self, _LuaThread th not None, _LuaFunction func not None, *args):
+        """Reuse an inactive OpenResty coroutine for func(*args) on its next resume.
+
+        Both objects must belong to this runtime. The same coroutine can
+        then be started with next(th) or th.send(None).
+        """
+        cdef lua.lua_Debug frame
+        cdef lua_State *co = th._co_state
+        if th._runtime is not self or func._runtime is not self:
+            raise ValueError("coroutine and function must belong to this LuaRuntime")
+        if not lua.LUPA_HAS_RESETTHREAD:
+            raise NotImplementedError("reset_thread requires OpenResty LuaJIT")
+        lock_runtime(self)
+        L = self._state
+        top = lua.lua_gettop(L)
+        try:
+            if co == L or (lua.lua_status(co) == 0 and lua.lua_getstack(co, 0, &frame)):
+                raise ValueError("cannot reset a running coroutine")
+            check_lua_stack(co, 1)
+            is_main = lua.lua_pushthread(co)
+            lua.lua_pop(co, 1)
+            if is_main:
+                raise ValueError("cannot reset the main thread")
+            check_lua_stack(L, 5)
+            func.push_lua_object(L)
+            if not lua.lua_isfunction(L, -1) or lua.lua_iscfunction(L, -1):
+                raise TypeError("expected a Lua function")
+            th.push_lua_object(L)
+            self._inherit_exdata(L)
+            lua.lua_pop(L, 1)
+            lua.resetthread(L, co)
+            lua.lua_xmove(L, co, 1)
+            th._arguments = args
+        finally:
+            lua.lua_settop(L, top)
+            unlock_runtime(self)
 
 
 @cython.internal
@@ -844,6 +919,15 @@ def unpacks_lua_table_method(meth):
         args, kwargs = _fix_args_kwargs(args)
         return meth(self, *args, **kwargs)
     return wrapper
+
+
+cdef int new_weak_table(lua_State *L, const char *mode) noexcept:
+    lua.lua_newtable(L)
+    lua.lua_createtable(L, 0, 1)
+    lua.lua_pushlstring(L, mode, 1)
+    lua.lua_setfield(L, -2, "__mode")
+    lua.lua_setmetatable(L, -2)
+    return lua.luaL_ref(L, lua.LUA_REGISTRYINDEX)
 
 
 cdef int check_lua_stack(lua_State* L, int extra) except -1:
@@ -1281,6 +1365,10 @@ cdef class _LuaFunction(_LuaObject):
         cdef lua_State* co
         cdef _LuaThread thread
         lock_runtime(self._runtime)
+        # A Python callback may create a child using a function that was
+        # wrapped on another thread. Inherit from the active caller.
+        if self._runtime._exdata_refs[0] or self._runtime._exdata_refs[1]:
+            L = self._runtime._state
         old_top = lua.lua_gettop(L)
         try:
             check_lua_stack(L, 3)
@@ -1289,11 +1377,13 @@ cdef class _LuaFunction(_LuaObject):
                 raise TypeError("Lua object is not a function")
             # create thread stack and push the function on it
             co = lua.lua_newthread(L)
-            lua.lua_pushvalue(L, 1)
+            self._runtime._inherit_exdata(L)
+            lua.lua_pushvalue(L, -2)
             lua.lua_xmove(L, co, 1)
             # create the coroutine object and initialise it
             assert lua.lua_isthread(L, -1)
             thread = new_lua_thread(self._runtime, L, -1)
+            thread._state = self._state  # don't retain a temporary callback stack
             thread._arguments = args # always a tuple, not None !
             return thread
         finally:

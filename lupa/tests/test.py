@@ -1676,19 +1676,108 @@ class TestLuaCoroutines(SetupLuaRuntimeMixin, LupaTestCase):
         while gen:
             result.append(_next(gen))
         self.assertEqual([0,1,0,1,0,1], result)
-    
-    def test_getsetedata(self):
-        exdata = self.lua.getexdata()
-        self.assertEqual(exdata, None)
-        self.lua.setexdata(1)
-        exdata = self.lua.getexdata()
-        self.assertEqual(exdata, 1)
-        self.lua.setexdata(2)
-        exdata = self.lua.getexdata()
-        self.assertEqual(exdata, 2)
-        self.lua.setexdata(None)
-        exdata = self.lua.getexdata()
-        self.assertEqual(exdata, None)
+
+    def test_exdata_inheritance(self):
+        lua = self.lua
+        parent, child = object(), object()
+        self.assertIsNone(lua.getexdata())
+        self.assertIsNone(lua.getexdata2())
+        lua.setexdata(parent)
+        lua.setexdata2(child)
+        nested = lua.eval('function(get) return get() end')
+
+        def callback():
+            self.assertIs(lua.getexdata(), parent)
+            self.assertIs(lua.getexdata2(), child)
+            lua.setexdata(child)
+            lua.setexdata2(None)
+            self.assertIs(next(nested.coroutine(lua.getexdata)), child)
+
+        co = lua.eval('''function(cb, get, get2)
+            cb()
+            coroutine.yield(get())
+            return get2()
+        end''').coroutine(callback, lua.getexdata, lua.getexdata2)
+        lua.setexdata(None)
+        lua.gccollect()
+        self.assertIs(next(co), child)
+        self.assertIsNone(next(co))
+        self.assertIsNone(lua.getexdata())
+        self.assertIs(lua.getexdata2(), child)
+
+    def test_exdata_lifetime(self):
+        class Context:
+            pass
+
+        lua = self.lupa.LuaRuntime()
+        obj = Context()
+        ref = weakref.ref(obj)
+        lua.setexdata(obj)
+        co = lua.eval('function(get) return get() end').coroutine(lua.getexdata)
+        del obj
+        lua.setexdata(None)
+        lua.gccollect()
+        self.assertIsNotNone(ref())
+        self.assertIs(next(co), ref())
+        del co
+        lua.gccollect()
+        lua.gccollect()
+        self.assertIsNone(ref())
+
+        obj = Context()
+        obj.lua = lua
+        ref = weakref.ref(obj)
+        lua.setexdata(obj)
+        lua.setexdata2(obj)
+        del obj, lua
+        gc.collect()
+        self.assertIsNone(ref())
+
+    def test_exdata_foreign_handle(self):
+        if not self.lua.eval('package.preload["thread.exdata2"] ~= nil'):
+            self.skipTest("requires OpenResty LuaJIT")
+        self.lua.setexdata(object())
+        self.lua.execute('require("thread.exdata")(require("ffi").cast("void *", 12345))')
+        self.assertIsNone(self.lua.getexdata())
+        self.lua.setexdata(False)
+        self.assertIs(self.lua.getexdata(), False)
+
+    def test_reset_thread(self):
+        lua = self.lua
+        func = lua.eval('function(x) return x end')
+        co = func.coroutine(1)
+        other = self.lupa.LuaRuntime()
+        self.assertRaises(TypeError, lua.reset_thread, other, func)
+        self.assertRaises(ValueError, other.reset_thread, co, func)
+        self.assertRaises(ValueError, lua.reset_thread, co, other.eval('function() end'))
+        if not lua.eval('package.preload["thread.exdata2"] ~= nil'):
+            self.assertRaises(NotImplementedError, lua.reset_thread, co, func)
+            self.assertEqual(next(co), 1)
+            return
+
+        lua.reset_thread(co, func, 2)
+        self.assertEqual(co.send(None), 2)
+        self.assertFalse(co)
+        lua.reset_thread(co, lua.eval('''function(x)
+            coroutine.yield(function() return x end)
+        end'''), 3)
+        saved = next(co)
+        lua.setexdata(4)
+        lua.setexdata2(5)
+        lua.reset_thread(co, lua.eval('function(a,b) return a()+b() end'),
+                         lua.getexdata, lua.getexdata2)
+        self.assertEqual(next(co), 9)
+        self.assertEqual(saved(), 3)
+        lua.reset_thread(co, lua.eval('function() error("test") end'))
+        self.assertRaises(self.lupa.LuaError, next, co)
+
+        def while_running():
+            self.assertRaises(ValueError, lua.reset_thread, co, func)
+            return 6
+
+        lua.reset_thread(co, lua.eval('function(cb) return cb() end'), while_running)
+        self.assertEqual(next(co), 6)
+
 
 class TestLuaCoroutinesWithDebugHooks(SetupLuaRuntimeMixin, LupaTestCase):
 

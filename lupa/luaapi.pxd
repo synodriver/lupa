@@ -264,13 +264,6 @@ cdef extern from "lua.h" nogil:
         # private part
         int i_ci               #           active function */
 
-    # from openresty
-    void lua_setexdata(lua_State *L, void *exdata)
-    void *lua_getexdata(lua_State *L)
-    void lua_setexdata2(lua_State *L, void *exdata2)
-    void *lua_getexdata2(lua_State *L)
-    void lua_resetthread(lua_State *L, lua_State *th)
-
 
 ################################################################################
 # lauxlib.h
@@ -481,7 +474,40 @@ cdef extern from * nogil:
     #define __lupa_lua_newstate(alloc, us, seed) lua_newstate(alloc, us)
     #define __lupa_luaL_makeseed(lua_state)  (0U)
     #endif
+
+    /* OpenResty's two-argument reset is unrelated to Lua 5.4's lua_resetthread. */
+    #if defined(HAVE_LUA_RESETTHREAD) && defined(HAVE_LUA_EXDATA2)
+    #define LUPA_HAS_RESETTHREAD 1
+    static void __lupa_resetthread(lua_State *L, lua_State *co) {
+        /* OpenResty closes upvalues on its FIRST argument. Close the
+           coroutine's own upvalues before reusing its stack, then inherit
+           the parent's environment and context as lua_newthread does. */
+        lua_resetthread(co, co);
+        lua_pushvalue(L, LUA_GLOBALSINDEX);
+        lua_xmove(L, co, 1);
+        lua_replace(co, LUA_GLOBALSINDEX);
+        lua_setexdata(co, lua_getexdata(L));
+        lua_setexdata2(co, lua_getexdata2(L));
+    }
+    #else
+    #define LUPA_HAS_RESETTHREAD 0
+    #define __lupa_resetthread(L, co) ((void)0)
+    #endif
+
+    #ifdef HAVE_LUA_EXDATA2
+    #define LUPA_HAS_EXDATA 1
+    #define __lupa_getexdata(L, slot) ((slot) ? lua_getexdata2(L) : lua_getexdata(L))
+    #define __lupa_setexdata(L, slot, p) ((slot) ? lua_setexdata2(L, p) : lua_setexdata(L, p))
+    #else
+    #define LUPA_HAS_EXDATA 0
+    #define __lupa_getexdata(L, slot) NULL
+    #define __lupa_setexdata(L, slot, p) ((void)0)
+    #endif
     """
+    const bint LUPA_HAS_RESETTHREAD, LUPA_HAS_EXDATA
+    void resetthread "__lupa_resetthread" (lua_State *L, lua_State *co)
+    void *getexdata "__lupa_getexdata" (lua_State *L, int slot)
+    void setexdata "__lupa_setexdata" (lua_State *L, int slot, void *p)
     int read_lua_version(lua_State *L)
     int lua_isinteger(lua_State *L, int idx)
     lua_Integer lua_tointegerx (lua_State *L, int idx, int *isnum)
